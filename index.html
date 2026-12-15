@@ -69,7 +69,7 @@
   @keyframes dot{0%,100%{transform:translateY(0);opacity:.5}50%{transform:translateY(-6px);opacity:1}}
   @media (prefers-reduced-motion: reduce){.reveal #img{animation-duration:.01s}.dots i{animation:none}}
   #mask{position:absolute;inset:0;width:100%;height:100%;cursor:none;opacity:.55;touch-action:none}
-  #cursor{position:fixed;pointer-events:none;border:2px solid #fff;border-radius:50%;
+  #cursor{position:fixed;z-index:100;pointer-events:none;border:2px solid #fff;border-radius:50%;
     box-shadow:0 0 0 1px rgba(0,0,0,.6);display:none;transform:translate(-50%,-50%)}
   .badge{position:absolute;right:14px;bottom:14px;color:#fff;opacity:.85;font-size:22px}
   .busy{position:absolute;inset:0;z-index:8;background:rgba(0,0,0,.55);display:none;
