@@ -57,6 +57,8 @@
     60%{filter:blur(2px) saturate(1.15) brightness(1.05)}
     to{clip-path:circle(80% at 50% 50%);filter:none}}
   #cmp{z-index:4;display:none}
+  #wave{position:absolute;inset:0;width:100%!important;height:100%!important;max-width:none!important;max-height:none!important;
+    pointer-events:none;z-index:6;display:none}
   .comparing #cmp{display:block}
   .chip{position:absolute;left:50%;top:14px;transform:translateX(-50%);z-index:7;display:none;align-items:center;gap:10px;
     padding:9px 16px;border-radius:999px;background:rgba(18,18,20,.72);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);
@@ -198,6 +200,7 @@
       <canvas id="img"></canvas>
       <canvas id="mask"></canvas>
       <canvas id="cmp"></canvas>
+      <canvas id="wave"></canvas>
       <div class="chip" id="chip" aria-live="polite"><span class="dots"><i></i><i></i><i></i></span><span id="chipText"></span></div>
       <div class="busy" id="busy"><div class="spinner"></div><span>Removing…</span></div>
     </div>
@@ -230,7 +233,7 @@
       </div>
       <button class="primary" id="remove" disabled>
         <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l2.4 7.6L22 12l-7.6 2.4L12 22l-2.4-7.6L2 12l7.6-2.4z"/></svg>
-        Remove logo
+        Remove mark
       </button>
     </section>
 
@@ -523,6 +526,8 @@ $('remove').onclick = async () => {
   if(!hasMask) return;
   setCompare(null);
   const busy = $('busy'), label = busy.querySelector('span');
+  const before = document.createElement('canvas'); before.width = imgC.width; before.height = imgC.height;
+  before.getContext('2d').drawImage(imgC, 0, 0);
   busy.style.display = 'flex'; $('remove').disabled = true;
   history.push({image: ictx.getImageData(0,0,imgC.width,imgC.height), mask: mctx.getImageData(0,0,maskC.width,maskC.height)});
   mctx.globalAlpha = 1; maskC.style.opacity = 0;
@@ -531,8 +536,45 @@ $('remove').onclick = async () => {
   label.textContent = 'Removing…'; maskC.style.opacity = '';
   clearMask(); $('remove').classList.add('done'); $('download').disabled = false; $('undo').disabled = false;
   busy.style.display = 'none';
-  setTimeout(maybeAskInstall, 600);
+  await waveReveal(before);
+  setTimeout(maybeAskInstall, 400);
 };
+
+/* ---------- wavy reveal after a removal ---------- */
+// The old image is wiped away behind a glowing wave that sweeps left → right.
+function waveReveal(before){
+  if(matchMedia('(prefers-reduced-motion: reduce)').matches) return Promise.resolve();
+  const wv = $('wave'), c = wv.getContext('2d');
+  wv.style.display = 'block';
+  const dpr = Math.min(2, devicePixelRatio || 1), W = wv.width = Math.round(wv.clientWidth * dpr), H = wv.height = Math.round(wv.clientHeight * dpr);
+  const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#a8c7fa';
+  const amp = Math.max(18, W * .035) , dur = 1300, t0 = performance.now();
+  const ease = x => x < .5 ? 4*x*x*x : 1 - Math.pow(-2*x + 2, 3) / 2;
+  c.drawImage(before, 0, 0, W, H);   // cover instantly so the result never flashes before the wave
+  return new Promise(done => {
+    const frame = now => {
+      const k = Math.min(1, (now - t0) / dur), p = ease(k);
+      const edge = -amp * 2 + p * (W + amp * 4);
+      const wx = y => edge + amp * Math.sin(y / H * Math.PI * 3.2 + k * 9) + amp * .45 * Math.sin(y / H * Math.PI * 7.5 - k * 6);
+      c.clearRect(0, 0, W, H);
+      // the old image, still visible on the right of the wave
+      c.save(); c.beginPath(); c.moveTo(wx(0), 0);
+      for(let y = 0; y <= H; y += 6 * dpr) c.lineTo(wx(y), y);
+      c.lineTo(wx(H), H); c.lineTo(W, H); c.lineTo(W, 0); c.closePath(); c.clip();
+      c.drawImage(before, 0, 0, W, H); c.restore();
+      // glowing wave front
+      c.save(); c.beginPath(); c.moveTo(wx(0), 0);
+      for(let y = 0; y <= H; y += 6 * dpr) c.lineTo(wx(y), y);
+      c.lineWidth = 3 * dpr; c.strokeStyle = '#fff'; c.shadowColor = accent; c.shadowBlur = 24 * dpr;
+      c.globalAlpha = Math.sin(Math.PI * Math.min(1, k * 1.15)) * .95; c.stroke();
+      c.lineWidth = 10 * dpr; c.strokeStyle = accent; c.globalAlpha *= .35; c.stroke();
+      c.restore();
+      if(k < 1) requestAnimationFrame(frame);
+      else { c.clearRect(0, 0, W, H); wv.style.display = 'none'; done(); }
+    };
+    requestAnimationFrame(frame);
+  });
+}
 
 /* ---------- enhance: AI upscale + clarity ---------- */
 let upScale = 2;
