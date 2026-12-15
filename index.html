@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Watermark Remover</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#000000">
+<link rel="icon" href="icons/logo.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<meta name="mobile-web-app-capable" content="yes">
+<link href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#000; --panel:#131314; --card:#1e1f20; --card-hi:#2a2b2d; --line:#2f3033;
+    --text:#e3e3e3; --muted:#a8abb0; --accent:#a8c7fa; --accent-ink:#062e6f;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--text);
+    font-family:"Google Sans","Product Sans",Roboto,system-ui,sans-serif}
+  .app{display:flex;gap:24px;height:100vh;padding:24px}
+  .stage{flex:1;min-width:0;display:flex;align-items:center;justify-content:center;
+    background:var(--bg);border-radius:24px;position:relative;overflow:hidden}
+  .drop{width:100%;height:100%;border:2px dashed var(--line);border-radius:24px;
+    display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;
+    color:var(--muted);cursor:pointer;transition:.2s}
+  .drop:hover,.drop.over{border-color:var(--accent);color:var(--text);background:#0b0c0d}
+  .drop svg{width:56px;height:56px;opacity:.8}
+  .canvas-wrap{position:relative;display:none;border-radius:20px;overflow:hidden;
+    box-shadow:0 0 0 1px var(--line)}
+  .canvas-wrap canvas{display:block;max-width:100%;max-height:100%}
+  #mask{position:absolute;inset:0;width:100%;height:100%;cursor:none;opacity:.55;touch-action:none}
+  #cursor{position:fixed;pointer-events:none;border:2px solid #fff;border-radius:50%;
+    box-shadow:0 0 0 1px rgba(0,0,0,.6);display:none;transform:translate(-50%,-50%)}
+  .badge{position:absolute;right:14px;bottom:14px;color:#fff;opacity:.85;font-size:22px}
+  .busy{position:absolute;inset:0;background:rgba(0,0,0,.55);display:none;
+    align-items:center;justify-content:center;font-size:15px;color:var(--text)}
+  .spinner{width:28px;height:28px;border:3px solid #444;border-top-color:var(--accent);
+    border-radius:50%;animation:s 1s linear infinite;margin-right:12px}
+  @keyframes s{to{transform:rotate(360deg)}}
+
+  .panel{width:420px;flex-shrink:0;background:var(--panel);border:1px solid #1f2023;
+    border-radius:28px;padding:28px 30px;overflow-y:auto}
+  .head{display:flex;align-items:center;gap:14px;font-size:24px;margin-bottom:22px}
+  .install{width:100%;display:flex;align-items:center;justify-content:center;gap:8px;
+    margin:-6px 0 18px;color:var(--accent);box-shadow:inset 0 0 0 1px #3a3b3e}
+  .install-tip{color:var(--muted);font-size:13.5px;line-height:1.5;background:var(--card);
+    border-radius:14px;padding:12px 14px;margin:-6px 0 18px}
+  .sub{color:var(--muted);font-size:15px;line-height:1.5;margin:0 0 26px}
+  h2{font-size:22px;font-weight:400;margin:26px 0 8px}
+  .desc{color:var(--muted);font-size:14.5px;line-height:1.5;margin:0 0 14px}
+  .card{background:var(--card);border-radius:18px;padding:16px 20px;display:flex;
+    align-items:center;gap:16px;cursor:pointer;transition:.15s;border:none;color:var(--text);
+    width:100%;font:inherit;text-align:left}
+  .card:hover{background:var(--card-hi)}
+  .card .t{font-size:17px}
+  .card .s{color:var(--muted);font-size:13.5px;margin-top:3px}
+  .card .arrow{margin-left:auto}
+  .seg{display:flex;background:var(--card);border-radius:14px;padding:4px}
+  .seg button{flex:1;background:none;border:none;color:var(--text);font:inherit;font-size:15px;
+    padding:11px;border-radius:11px;cursor:pointer}
+  .seg button.on{background:#3a3b3e}
+  .slider-row{display:flex;align-items:center;gap:14px;background:var(--card);
+    border-radius:18px;padding:16px 20px}
+  input[type=range]{flex:1;accent-color:var(--accent)}
+  .val{min-width:48px;text-align:right;color:var(--muted)}
+  .primary{width:100%;background:var(--accent);color:var(--accent-ink);border:none;
+    border-radius:999px;padding:15px;font:inherit;font-size:16px;font-weight:500;cursor:pointer;
+    display:flex;align-items:center;justify-content:center;gap:10px;transition:.15s}
+  .primary:hover{filter:brightness(1.08)}
+  .primary:disabled,.ghost:disabled,.card:disabled{opacity:.4;cursor:not-allowed}
+  .row{display:flex;gap:10px;margin-top:10px}
+  .ghost{flex:1;background:var(--card);color:var(--text);border:none;border-radius:999px;
+    padding:12px;font:inherit;font-size:14.5px;cursor:pointer}
+  .ghost:hover{background:var(--card-hi)}
+  select{flex:1;appearance:none;background:var(--card);color:var(--text);border:none;
+    border-radius:14px;padding:14px 18px;font:inherit;font-size:15px;cursor:pointer;
+    background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' stroke='%23e3e3e3' stroke-width='1.6' fill='none'/%3E%3C/svg%3E");
+    background-repeat:no-repeat;background-position:right 18px center}
+  .actions{display:flex;gap:10px;margin-top:14px}
+  .actions .primary{flex:1}
+  .primary:disabled{background:#2a2b2d;color:#7d8086;opacity:1}
+  .primary.done{background:transparent;color:var(--accent);box-shadow:inset 0 0 0 1.5px var(--accent)}
+  .primary.done:disabled{color:#7d8086;box-shadow:inset 0 0 0 1.5px #3a3b3e}
+  .q{display:flex;align-items:center;gap:14px;margin-top:10px}
+  .q label{color:var(--muted);font-size:14px;min-width:60px}
+  @media (max-width:860px){
+    .app{flex-direction:column;height:auto;min-height:100vh;padding:12px;gap:12px}
+    .stage{height:55vh;min-height:280px;flex:none;border-radius:20px}
+    .drop{border-radius:20px;padding:20px;text-align:center}
+    .panel{width:100%;padding:22px 18px;border-radius:22px;overflow:visible}
+    .head{font-size:20px;margin-bottom:14px}
+    h2{font-size:19px;margin-top:20px}
+    .row{flex-wrap:wrap}
+    .ghost{min-width:calc(33% - 8px);font-size:13.5px;padding:12px 8px}
+    #cursor{display:none!important}
+  }
+  @media (max-width:380px){ .actions{flex-direction:column} }
+</style>
+</head>
+<body>
+<div class="app">
+  <main class="stage" id="stage">
+    <label class="drop" id="drop">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.8"/><path d="M21 15l-5-5L5 21"/></svg>
+      <div style="font-size:18px">Drop an image here or click to upload</div>
+      <div style="font-size:13.5px">JPG, PNG, WEBP</div>
+      <input type="file" id="file" accept="image/*" hidden>
+    </label>
+    <div class="canvas-wrap" id="wrap">
+      <canvas id="img"></canvas>
+      <canvas id="mask"></canvas>
+      <span class="badge">✦</span>
+      <div class="busy" id="busy"><div class="spinner"></div>Removing…</div>
+    </div>
+  </main>
+
+  <aside class="panel">
+    <div class="head">
+      <img src="icons/logo.svg" alt="" width="36" height="36" style="border-radius:9px">
+      Watermark remover
+    </div>
+    <button class="ghost install" id="install" hidden>
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M12 7v7M9 11l3 3 3-3"/></svg>
+      Add to home screen
+    </button>
+    <p class="install-tip" id="installTip" hidden></p>
+    <p class="sub">Paint over the logo or watermark, then remove it. Everything runs in your browser.</p>
+
+    <h2>Brush</h2>
+    <p class="desc">Choose the brush width and paint over the watermark.</p>
+    <div class="slider-row">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M18 3l3 3-9 9-4 1 1-4z"/><path d="M7 17c-2 0-3 1.5-3 4 2.5 0 4-1 4-3"/></svg>
+      <input type="range" id="brush" min="4" max="120" value="30">
+      <span class="val" id="brushVal">30 px</span>
+    </div>
+    <div class="row">
+      <button class="ghost" id="undo" disabled>Undo</button>
+      <button class="ghost" id="clear" disabled>Clear mask</button>
+      <button class="ghost" id="reset" disabled>Reset image</button>
+    </div>
+
+    <h2>Remove &amp; download</h2>
+    <p class="desc">Pick an output format, remove the painted area, then save the result.</p>
+    <select id="format" style="width:100%">
+      <option value="image/png">PNG</option>
+      <option value="image/jpeg">JPG</option>
+      <option value="image/webp">WEBP</option>
+    </select>
+    <div class="q" id="qRow" style="display:none">
+      <label>Quality</label>
+      <input type="range" id="quality" min="50" max="100" value="92">
+      <span class="val" id="qVal">92%</span>
+    </div>
+    <div class="actions">
+      <button class="primary" id="remove" disabled>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l2.4 7.6L22 12l-7.6 2.4L12 22l-2.4-7.6L2 12l7.6-2.4z"/></svg>
+        Remove logo
+      </button>
+      <button class="primary" id="download" disabled>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 3v12M6 10l6 6 6-6M4 21h16"/></svg>
+        Download
+      </button>
+    </div>
+  </aside>
+</div>
+<div id="cursor"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const imgC = $('img'), maskC = $('mask'), ictx = imgC.getContext('2d', {willReadFrequently:true}),
+      mctx = maskC.getContext('2d', {willReadFrequently:true});
+let original = null, fileName = 'image', history = [], drawing = false, last = null, hasMask = false;
+
+/* ---------- loading ---------- */
+function loadFile(f){
+  if(!f || !f.type.startsWith('image/')) return;
+  fileName = f.name.replace(/\.[^.]+$/, '');
+  const img = new Image();
+  img.onload = () => {
+    imgC.width = maskC.width = img.naturalWidth;
+    imgC.height = maskC.height = img.naturalHeight;
+    ictx.drawImage(img, 0, 0);
+    original = ictx.getImageData(0, 0, imgC.width, imgC.height);
+    history = []; clearMask();
+    $('drop').style.display = 'none'; $('wrap').style.display = 'block';
+    fit();
+    $('reset').disabled = false; $('download').disabled = true; $('remove').classList.remove('done');
+    URL.revokeObjectURL(img.src);
+  };
+  img.src = URL.createObjectURL(f);
+}
+$('file').onchange = e => loadFile(e.target.files[0]);
+const drop = $('drop'), stage = $('stage');
+['dragover','dragenter'].forEach(ev => stage.addEventListener(ev, e => {e.preventDefault(); drop.classList.add('over');}));
+['dragleave','drop'].forEach(ev => stage.addEventListener(ev, e => {e.preventDefault(); drop.classList.remove('over');}));
+stage.addEventListener('drop', e => loadFile(e.dataTransfer.files[0]));
+
+function fit(){
+  if(!imgC.width) return;
+  const r = stage.getBoundingClientRect();
+  if(!r.width || !r.height) return;
+  const s = Math.min(r.width / imgC.width, r.height / imgC.height, 1e9);
+  imgC.style.width = imgC.width * s + 'px';
+  imgC.style.height = imgC.height * s + 'px';
+}
+addEventListener('resize', fit);
+
+/* ---------- brush ---------- */
+const brush = $('brush'), cursor = $('cursor');
+brush.oninput = () => { $('brushVal').textContent = brush.value + ' px'; sizeCursor(); };
+function scale(){ return imgC.width / imgC.getBoundingClientRect().width; }
+function sizeCursor(){ cursor.style.width = cursor.style.height = brush.value + 'px'; }
+sizeCursor();
+
+function pos(e){
+  const r = maskC.getBoundingClientRect(), s = scale();
+  return {x:(e.clientX - r.left) * s, y:(e.clientY - r.top) * s};
+}
+function stroke(a, b){
+  mctx.strokeStyle = mctx.fillStyle = '#ff3b5c';
+  mctx.lineCap = mctx.lineJoin = 'round';
+  mctx.lineWidth = brush.value * scale();
+  mctx.beginPath(); mctx.moveTo(a.x, a.y); mctx.lineTo(b.x, b.y); mctx.stroke();
+}
+maskC.addEventListener('pointerdown', e => {
+  maskC.setPointerCapture(e.pointerId);
+  history.push({mask: mctx.getImageData(0,0,maskC.width,maskC.height)});
+  drawing = true; last = pos(e); stroke(last, last); setMask(true);
+});
+maskC.addEventListener('pointermove', e => {
+  if(e.pointerType === 'mouse') cursor.style.display = 'block'; cursor.style.left = e.clientX + 'px'; cursor.style.top = e.clientY + 'px';
+  if(!drawing) return; const p = pos(e); stroke(last, p); last = p;
+});
+maskC.addEventListener('pointerup', () => drawing = false);
+maskC.addEventListener('pointerleave', () => cursor.style.display = 'none');
+
+function setMask(v){ hasMask = v; if(v) $('remove').classList.remove('done'); $('remove').disabled = !v; $('clear').disabled = !v; $('undo').disabled = !history.length; }
+function clearMask(){ mctx.clearRect(0,0,maskC.width,maskC.height); setMask(false); }
+$('clear').onclick = () => { history.push({mask: mctx.getImageData(0,0,maskC.width,maskC.height)}); clearMask(); $('undo').disabled = false; };
+$('undo').onclick = () => {
+  const h = history.pop(); if(!h) return;
+  if(h.image) ictx.putImageData(h.image, 0, 0);
+  mctx.putImageData(h.mask, 0, 0);
+  const d = h.mask.data; let any = false;
+  for(let i = 3; i < d.length; i += 4) if(d[i]) { any = true; break; }
+  setMask(any);
+};
+$('reset').onclick = () => { if(original){ ictx.putImageData(original,0,0); history = []; clearMask(); $('remove').classList.remove('done'); $('download').disabled = true; } };
+
+/* ---------- inpainting ---------- */
+function inpaint(){
+  const W = imgC.width, H = imgC.height, N = W * H;
+  const img = ictx.getImageData(0,0,W,H), px = img.data;
+  const md = mctx.getImageData(0,0,W,H).data;
+  const hole = new Uint8Array(N);
+  let x0 = W, y0 = H, x1 = 0, y1 = 0;
+  for(let i = 0; i < N; i++) if(md[i*4+3] > 10){
+    hole[i] = 1; const x = i % W, y = (i / W) | 0;
+    if(x < x0) x0 = x; if(x > x1) x1 = x; if(y < y0) y0 = y; if(y > y1) y1 = y;
+  }
+  // dilate mask by 2px to catch anti-aliased logo edges
+  for(let pass = 0; pass < 2; pass++){
+    const add = [];
+    for(let y = Math.max(1,y0-pass-1); y <= Math.min(H-2,y1+pass+1); y++)
+      for(let x = Math.max(1,x0-pass-1); x <= Math.min(W-2,x1+pass+1); x++){
+        const i = y*W+x; if(hole[i]) continue;
+        if(hole[i-1]||hole[i+1]||hole[i-W]||hole[i+W]) add.push(i);
+      }
+    add.forEach(i => hole[i] = 1);
+  }
+  x0 = Math.max(0,x0-3); y0 = Math.max(0,y0-3); x1 = Math.min(W-1,x1+3); y1 = Math.min(H-1,y1+3);
+  const known = new Uint8Array(N); for(let i = 0; i < N; i++) known[i] = !hole[i];
+  const R = 4;
+  // onion-peel fill: fill boundary layer from weighted known neighbours, move inward
+  let remaining = true;
+  while(remaining){
+    remaining = false; const layer = [];
+    for(let y = y0; y <= y1; y++) for(let x = x0; x <= x1; x++){
+      const i = y*W+x; if(known[i]) continue; remaining = true;
+      if((x>0&&known[i-1])||(x<W-1&&known[i+1])||(y>0&&known[i-W])||(y<H-1&&known[i+W])) layer.push(i);
+    }
+    if(!layer.length) break;
+    const vals = [];
+    for(const i of layer){
+      const x = i % W, y = (i / W) | 0; let r=0,g=0,b=0,a=0,ws=0;
+      for(let dy = -R; dy <= R; dy++){ const yy = y+dy; if(yy<0||yy>=H) continue;
+        for(let dx = -R; dx <= R; dx++){ const xx = x+dx; if(xx<0||xx>=W) continue;
+          const j = yy*W+xx; if(!known[j]) continue;
+          const d2 = dx*dx+dy*dy; if(d2 > R*R) continue;
+          const w = (hole[j] ? 0.5 : 1) / (d2 + 0.5);
+          r+=px[j*4]*w; g+=px[j*4+1]*w; b+=px[j*4+2]*w; a+=px[j*4+3]*w; ws+=w;
+        }}
+      vals.push([r/ws,g/ws,b/ws,a/ws]);
+    }
+    layer.forEach((i,k) => { const v = vals[k]; px[i*4]=v[0]; px[i*4+1]=v[1]; px[i*4+2]=v[2]; px[i*4+3]=v[3]; known[i]=1; });
+  }
+  // smoothing passes inside the hole to blend seams
+  for(let it = 0; it < 6; it++){
+    const copy = new Uint8ClampedArray(px);
+    for(let y = Math.max(1,y0); y <= Math.min(H-2,y1); y++) for(let x = Math.max(1,x0); x <= Math.min(W-2,x1); x++){
+      const i = y*W+x; if(!hole[i]) continue;
+      for(let c = 0; c < 4; c++){
+        let s = 0;
+        for(let dy=-1;dy<=1;dy++) for(let dx=-1;dx<=1;dx++) s += copy[((y+dy)*W+x+dx)*4+c];
+        px[i*4+c] = s/9;
+      }
+    }
+  }
+  // subtle grain so the patch matches photo texture
+  for(let y = y0; y <= y1; y++) for(let x = x0; x <= x1; x++){
+    const i = y*W+x; if(!hole[i]) continue; const n = (Math.random()-0.5)*4;
+    px[i*4]+=n; px[i*4+1]+=n; px[i*4+2]+=n;
+  }
+  ictx.putImageData(img, 0, 0);
+}
+$('remove').onclick = () => {
+  if(!hasMask) return;
+  $('busy').style.display = 'flex';
+  history.push({image: ictx.getImageData(0,0,imgC.width,imgC.height), mask: mctx.getImageData(0,0,maskC.width,maskC.height)});
+  setTimeout(() => { inpaint(); clearMask(); $('remove').classList.add('done'); $('download').disabled = false; $('undo').disabled = false; $('busy').style.display = 'none'; }, 30);
+};
+
+/* ---------- download ---------- */
+const fmt = $('format');
+fmt.onchange = () => $('qRow').style.display = fmt.value === 'image/png' ? 'none' : 'flex';
+$('quality').oninput = e => $('qVal').textContent = e.target.value + '%';
+$('download').onclick = () => {
+  const type = fmt.value, ext = {'image/png':'png','image/jpeg':'jpg','image/webp':'webp'}[type];
+  let src = imgC;
+  if(type === 'image/jpeg'){ // flatten transparency onto white
+    src = document.createElement('canvas'); src.width = imgC.width; src.height = imgC.height;
+    const c = src.getContext('2d'); c.fillStyle = '#fff'; c.fillRect(0,0,src.width,src.height); c.drawImage(imgC,0,0);
+  }
+  src.toBlob(b => {
+    const a = document.createElement('a'); a.href = URL.createObjectURL(b);
+    a.download = `${fileName}-clean.${ext}`; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }, type, $('quality').value / 100);
+};
+
+/* ---------- install / home screen ---------- */
+if('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js');
+let deferred = null;
+const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferred = e; $('install').hidden = false; $('installTip').hidden = true; });
+$('install').onclick = async () => {
+  if(deferred){ deferred.prompt(); await deferred.userChoice; deferred = null; $('install').hidden = true; }
+};
+addEventListener('appinstalled', () => { $('install').hidden = true; $('installTip').hidden = true; });
+if(!standalone && /Android|iPhone|iPad/i.test(navigator.userAgent)){
+  setTimeout(() => { if(!deferred){
+    $('installTip').textContent = /iPhone|iPad/i.test(navigator.userAgent)
+      ? 'To pin this app: tap Share, then “Add to Home Screen”.'
+      : 'To pin this app: open the browser menu (⋮), then “Add to Home screen” or “Install app”.';
+    $('installTip').hidden = false; } }, 2500);
+}
+</script>
+</body>
+</html>
