@@ -111,7 +111,7 @@
       <canvas id="img"></canvas>
       <canvas id="mask"></canvas>
       <span class="badge">✦</span>
-      <div class="busy" id="busy"><div class="spinner"></div>Removing…</div>
+      <div class="busy" id="busy"><div class="spinner"></div><span>Removing…</span></div>
     </div>
   </main>
 
@@ -248,77 +248,137 @@ $('undo').onclick = () => {
 };
 $('reset').onclick = () => { if(original){ ictx.putImageData(original,0,0); history = []; clearMask(); $('remove').classList.remove('done'); $('download').disabled = true; } };
 
-/* ---------- inpainting ---------- */
-function inpaint(){
+/* ---------- inpainting (exemplar / patch-based) ---------- */
+// Fills the hole by copying real pixels from the best-matching nearby patches
+// (Criminisi-style), so texture and lines continue instead of being blurred.
+async function inpaint(onProgress){
   const W = imgC.width, H = imgC.height, N = W * H;
   const img = ictx.getImageData(0,0,W,H), px = img.data;
   const md = mctx.getImageData(0,0,W,H).data;
   const hole = new Uint8Array(N);
-  let x0 = W, y0 = H, x1 = 0, y1 = 0;
+  let x0 = W, y0 = H, x1 = -1, y1 = -1;
   for(let i = 0; i < N; i++) if(md[i*4+3] > 10){
     hole[i] = 1; const x = i % W, y = (i / W) | 0;
     if(x < x0) x0 = x; if(x > x1) x1 = x; if(y < y0) y0 = y; if(y > y1) y1 = y;
   }
-  // dilate mask by 2px to catch anti-aliased logo edges
+  if(x1 < 0) return;
+  // grow the mask 2px to swallow anti-aliased logo edges
   for(let pass = 0; pass < 2; pass++){
     const add = [];
-    for(let y = Math.max(1,y0-pass-1); y <= Math.min(H-2,y1+pass+1); y++)
-      for(let x = Math.max(1,x0-pass-1); x <= Math.min(W-2,x1+pass+1); x++){
+    for(let y = Math.max(0,y0-1); y <= Math.min(H-1,y1+1); y++)
+      for(let x = Math.max(0,x0-1); x <= Math.min(W-1,x1+1); x++){
         const i = y*W+x; if(hole[i]) continue;
-        if(hole[i-1]||hole[i+1]||hole[i-W]||hole[i+W]) add.push(i);
+        if((x>0&&hole[i-1])||(x<W-1&&hole[i+1])||(y>0&&hole[i-W])||(y<H-1&&hole[i+W])) add.push(i);
       }
     add.forEach(i => hole[i] = 1);
+    x0 = Math.max(0,x0-1); y0 = Math.max(0,y0-1); x1 = Math.min(W-1,x1+1); y1 = Math.min(H-1,y1+1);
   }
-  x0 = Math.max(0,x0-3); y0 = Math.max(0,y0-3); x1 = Math.min(W-1,x1+3); y1 = Math.min(H-1,y1+3);
-  const known = new Uint8Array(N); for(let i = 0; i < N; i++) known[i] = !hole[i];
-  const R = 4;
-  // onion-peel fill: fill boundary layer from weighted known neighbours, move inward
-  let remaining = true;
-  while(remaining){
-    remaining = false; const layer = [];
-    for(let y = y0; y <= y1; y++) for(let x = x0; x <= x1; x++){
-      const i = y*W+x; if(known[i]) continue; remaining = true;
-      if((x>0&&known[i-1])||(x<W-1&&known[i+1])||(y>0&&known[i-W])||(y<H-1&&known[i+W])) layer.push(i);
-    }
-    if(!layer.length) break;
-    const vals = [];
-    for(const i of layer){
-      const x = i % W, y = (i / W) | 0; let r=0,g=0,b=0,a=0,ws=0;
-      for(let dy = -R; dy <= R; dy++){ const yy = y+dy; if(yy<0||yy>=H) continue;
-        for(let dx = -R; dx <= R; dx++){ const xx = x+dx; if(xx<0||xx>=W) continue;
-          const j = yy*W+xx; if(!known[j]) continue;
-          const d2 = dx*dx+dy*dy; if(d2 > R*R) continue;
-          const w = (hole[j] ? 0.5 : 1) / (d2 + 0.5);
-          r+=px[j*4]*w; g+=px[j*4+1]*w; b+=px[j*4+2]*w; a+=px[j*4+3]*w; ws+=w;
-        }}
-      vals.push([r/ws,g/ws,b/ws,a/ws]);
-    }
-    layer.forEach((i,k) => { const v = vals[k]; px[i*4]=v[0]; px[i*4+1]=v[1]; px[i*4+2]=v[2]; px[i*4+3]=v[3]; known[i]=1; });
-  }
-  // smoothing passes inside the hole to blend seams
-  for(let it = 0; it < 6; it++){
-    const copy = new Uint8ClampedArray(px);
-    for(let y = Math.max(1,y0); y <= Math.min(H-2,y1); y++) for(let x = Math.max(1,x0); x <= Math.min(W-2,x1); x++){
-      const i = y*W+x; if(!hole[i]) continue;
-      for(let c = 0; c < 4; c++){
-        let s = 0;
-        for(let dy=-1;dy<=1;dy++) for(let dx=-1;dx<=1;dx++) s += copy[((y+dy)*W+x+dx)*4+c];
-        px[i*4+c] = s/9;
+  const holeW = x1-x0+1, holeH = y1-y0+1;
+  const P = Math.max(4, Math.min(7, Math.round(Math.min(W,H)/150))); // patch half-size
+  // integral image of the original hole: a source patch must contain no hole pixel
+  const I = new Int32Array((W+1)*(H+1));
+  for(let y = 0; y < H; y++){ let row = 0;
+    for(let x = 0; x < W; x++){ row += hole[y*W+x]; I[(y+1)*(W+1)+x+1] = I[y*(W+1)+x+1] + row; } }
+  const holeIn = (cx, cy) => { const a=cx-P, b=cy-P, c=cx+P+1, d=cy+P+1;
+    return I[d*(W+1)+c] - I[b*(W+1)+c] - I[d*(W+1)+a] + I[b*(W+1)+a]; };
+  // search window around the hole
+  const R = Math.min(Math.max(60, 2*Math.max(holeW,holeH)), 260);
+  const sx0 = Math.max(P, x0-R), sy0 = Math.max(P, y0-R), sx1 = Math.min(W-1-P, x1+R), sy1 = Math.min(H-1-P, y1+R);
+  const cand = [];
+  const area = (sx1-sx0+1)*(sy1-sy0+1), step = area > 60000 ? 2 : 1;
+  for(let y = sy0; y <= sy1; y += step) for(let x = sx0; x <= sx1; x += step) if(!holeIn(x,y)) cand.push(y*W+x);
+  if(!cand.length) return;
+  const known = new Uint8Array(N), conf = new Float32Array(N), off = new Int32Array(N);
+  for(let i = 0; i < N; i++) if(!hole[i]){ known[i] = 1; conf[i] = 1; }
+  const lum = i => px[i*4]*.299 + px[i*4+1]*.587 + px[i*4+2]*.114;
+  let left = 0; for(let y = y0; y <= y1; y++) for(let x = x0; x <= x1; x++) if(hole[y*W+x]) left++;
+  const total = left; let lastYield = performance.now();
+
+  const ssd = (tc, sc, best) => { // compare known pixels of target patch to source patch
+    let s = 0;
+    const tx = tc % W, ty = (tc / W) | 0, sxx = sc % W, syy = (sc / W) | 0;
+    for(let dy = -P; dy <= P; dy++){
+      const ty2 = ty+dy; if(ty2 < 0 || ty2 >= H) continue;
+      for(let dx = -P; dx <= P; dx++){
+        const tx2 = tx+dx; if(tx2 < 0 || tx2 >= W) continue;
+        const t = ty2*W+tx2; if(!known[t]) continue;
+        const q = ((syy+dy)*W + sxx+dx)*4, p4 = t*4;
+        const r = px[p4]-px[q], g = px[p4+1]-px[q+1], b = px[p4+2]-px[q+2];
+        s += r*r + g*g + b*b; if(s >= best) return s;
       }
     }
+    return s;
+  };
+
+  while(left > 0){
+    // fill front: unknown pixels touching a known one; pick highest priority
+    let bestP = -1, bestPri = -1;
+    for(let y = y0; y <= y1; y++) for(let x = x0; x <= x1; x++){
+      const i = y*W+x; if(known[i]) continue;
+      if(!((x>0&&known[i-1])||(x<W-1&&known[i+1])||(y>0&&known[i-W])||(y<H-1&&known[i+W]))) continue;
+      let c = 0, n = 0, gmax = 0;
+      for(let dy = -P; dy <= P; dy++){ const yy = y+dy; if(yy<0||yy>=H) continue;
+        for(let dx = -P; dx <= P; dx++){ const xx = x+dx; if(xx<0||xx>=W) continue;
+          const j = yy*W+xx; n++; c += conf[j];
+          if(known[j] && xx+1 < W && yy+1 < H && known[j+1] && known[j+W]){
+            const gx = lum(j+1)-lum(j), gy = lum(j+W)-lum(j), g = gx*gx+gy*gy; if(g > gmax) gmax = g; }
+        }}
+      const pri = (c/n) * (0.15 + Math.sqrt(gmax)/255);
+      if(pri > bestPri){ bestPri = pri; bestP = i; }
+    }
+    if(bestP < 0) break;
+    // best source patch: coarse scan, then refine around the winner
+    let best = Infinity, bestS = -1;
+    for(const s of cand){ const d = ssd(bestP, s, best); if(d < best){ best = d; bestS = s; } }
+    if(step > 1){ const bx = bestS % W, by = (bestS / W) | 0;
+      for(let dy = -1; dy <= 1; dy++) for(let dx = -1; dx <= 1; dx++){
+        const x = bx+dx, y = by+dy; if(x<P||y<P||x>W-1-P||y>H-1-P||holeIn(x,y)) continue;
+        const s = y*W+x, d = ssd(bestP, s, best); if(d < best){ best = d; bestS = s; } } }
+    // copy the missing pixels
+    const tx = bestP % W, ty = (bestP / W) | 0, sxx = bestS % W, syy = (bestS / W) | 0;
+    let c = 0, n = 0;
+    for(let dy = -P; dy <= P; dy++) for(let dx = -P; dx <= P; dx++){
+      const yy = ty+dy, xx = tx+dx; if(yy<0||yy>=H||xx<0||xx>=W) continue; n++; c += conf[yy*W+xx]; }
+    const cNew = c / n;
+    for(let dy = -P; dy <= P; dy++){ const yy = ty+dy; if(yy<0||yy>=H) continue;
+      for(let dx = -P; dx <= P; dx++){ const xx = tx+dx; if(xx<0||xx>=W) continue;
+        const t = yy*W+xx; if(known[t]) continue;
+        const q = ((syy+dy)*W + sxx+dx)*4;
+        px[t*4]=px[q]; px[t*4+1]=px[q+1]; px[t*4+2]=px[q+2]; px[t*4+3]=px[q+3];
+        known[t] = 1; conf[t] = cNew; off[t] = bestS - bestP; left--;
+      }}
+    if(performance.now() - lastYield > 40){
+      ictx.putImageData(img, 0, 0); onProgress && onProgress(1 - left/total);
+      await new Promise(r => setTimeout(r)); lastYield = performance.now();
+    }
   }
-  // subtle grain so the patch matches photo texture
-  for(let y = y0; y <= y1; y++) for(let x = x0; x <= x1; x++){
-    const i = y*W+x; if(!hole[i]) continue; const n = (Math.random()-0.5)*4;
-    px[i*4]+=n; px[i*4+1]+=n; px[i*4+2]+=n;
+  // soften only the seams where neighbouring pixels came from different patches
+  const seam = [];
+  for(let y = Math.max(1,y0); y <= Math.min(H-2,y1); y++) for(let x = Math.max(1,x0); x <= Math.min(W-2,x1); x++){
+    const i = y*W+x; if(!hole[i]) continue;
+    const o = off[i];
+    if((hole[i-1]&&off[i-1]!==o)||(hole[i+1]&&off[i+1]!==o)||(hole[i-W]&&off[i-W]!==o)||(hole[i+W]&&off[i+W]!==o)) seam.push(i);
+  }
+  for(let it = 0; it < 2; it++){
+    const copy = new Uint8ClampedArray(px);
+    for(const i of seam) for(let c = 0; c < 3; c++){
+      const k = i*4+c;
+      px[k] = (copy[k]*4 + copy[k-4] + copy[k+4] + copy[k-W*4] + copy[k+W*4]) / 8;
+    }
   }
   ictx.putImageData(img, 0, 0);
 }
-$('remove').onclick = () => {
+$('remove').onclick = async () => {
   if(!hasMask) return;
-  $('busy').style.display = 'flex';
+  const busy = $('busy'), label = busy.querySelector('span');
+  busy.style.display = 'flex'; $('remove').disabled = true;
   history.push({image: ictx.getImageData(0,0,imgC.width,imgC.height), mask: mctx.getImageData(0,0,maskC.width,maskC.height)});
-  setTimeout(() => { inpaint(); clearMask(); $('remove').classList.add('done'); $('download').disabled = false; $('undo').disabled = false; $('busy').style.display = 'none'; }, 30);
+  mctx.globalAlpha = 1; maskC.style.opacity = 0;
+  await new Promise(r => setTimeout(r, 30));
+  await inpaint(p => label.textContent = `Removing… ${Math.round(p*100)}%`);
+  label.textContent = 'Removing…'; maskC.style.opacity = '';
+  clearMask(); $('remove').classList.add('done'); $('download').disabled = false; $('undo').disabled = false;
+  busy.style.display = 'none';
 };
 
 /* ---------- download ---------- */
