@@ -81,6 +81,11 @@
   .seg button{flex:1;background:none;border:none;color:var(--text);font:inherit;font-size:15px;
     padding:11px;border-radius:11px;cursor:pointer}
   .seg button.on{background:var(--edge)}
+  .size-note{color:var(--muted);font-size:13.5px;margin:10px 2px 12px;min-height:1em}
+  .tonal{width:100%;display:flex;align-items:center;justify-content:center;gap:10px;border:none;border-radius:999px;
+    padding:14px;font:inherit;font-size:15.5px;font-weight:500;cursor:pointer;background:var(--m3-off);color:var(--text)}
+  .tonal:hover{filter:brightness(1.1)}
+  .tonal:disabled{opacity:.45;cursor:not-allowed}
   .m3-wrap{background:var(--card);border-radius:22px;padding:16px 18px 14px}
   .m3-top{display:flex;justify-content:space-between;align-items:baseline;font-size:15px;margin-bottom:10px}
   .m3-top .val{color:var(--text);font-size:15px;font-weight:500;min-width:0}
@@ -183,6 +188,25 @@
       <button class="ghost" id="reset" disabled>Reset image</button>
     </div>
 
+    <h2>Enhance</h2>
+    <p class="desc">Upscale with AI for a higher resolution, then add clarity. Best done after removing the watermark.</p>
+    <div class="seg" role="radiogroup" aria-label="Upscale">
+      <button class="on" data-scale="2" role="radio" aria-checked="true">2× resolution</button>
+      <button data-scale="4" role="radio" aria-checked="false">4× resolution</button>
+    </div>
+    <div class="m3-wrap" style="margin-top:10px">
+      <div class="m3-top"><span>Clarity</span><span class="val" id="clarVal">40%</span></div>
+      <div class="m3" id="clarM3" role="slider" tabindex="0" aria-label="Clarity" aria-valuemin="0" aria-valuemax="100" aria-valuenow="40">
+        <div class="m3-a"></div><div class="m3-i"><span class="m3-dot"></span></div><div class="m3-h"></div>
+      </div>
+      <input type="range" id="clarity" min="0" max="100" value="40" hidden>
+    </div>
+    <p class="size-note" id="sizeNote"></p>
+    <button class="tonal" id="enhance" disabled>
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 14v6h6M20 10V4h-6M4 20l6-6M20 4l-6 6"/></svg>
+      Enhance image
+    </button>
+
     <h2>Remove &amp; download</h2>
     <p class="desc">Pick an output format, remove the painted area, then save the result.</p>
     <select id="format" style="width:100%">
@@ -238,7 +262,7 @@ function loadFile(f){
     original = ictx.getImageData(0, 0, imgC.width, imgC.height);
     history = []; clearMask();
     $('drop').style.display = 'none'; $('wrap').style.display = 'block'; $('newImg').hidden = false; stage.classList.add('has');
-    fit();
+    fit(); showSize(); $('enhance').disabled = false;
     $('reset').disabled = false; $('download').disabled = true; $('remove').classList.remove('done');
     URL.revokeObjectURL(img.src);
   };
@@ -265,23 +289,26 @@ addEventListener('resize', fit);
 /* ---------- brush ---------- */
 const brush = $('brush'), cursor = $('cursor');
 brush.oninput = () => { $('brushVal').textContent = brush.value + ' px'; sizeCursor(); };
-const m3 = $('m3'), BMIN = +brush.min, BMAX = +brush.max;
-function setBrush(v){
-  v = Math.round(Math.min(BMAX, Math.max(BMIN, v)));
-  brush.value = v; m3.style.setProperty('--p', ((v-BMIN)/(BMAX-BMIN)*100) + '%');
-  m3.setAttribute('aria-valuenow', v); brush.oninput();
+function m3Slider(el, input, step = 2){
+  const min = +input.min, max = +input.max;
+  const set = v => {
+    v = Math.round(Math.min(max, Math.max(min, v)));
+    input.value = v; el.style.setProperty('--p', ((v-min)/(max-min)*100) + '%');
+    el.setAttribute('aria-valuenow', v); input.oninput && input.oninput();
+  };
+  const fromX = x => { const r = el.getBoundingClientRect(); return min + (x - r.left) / r.width * (max - min); };
+  el.addEventListener('pointerdown', e => { el.setPointerCapture(e.pointerId); el.classList.add('drag'); set(fromX(e.clientX)); });
+  el.addEventListener('pointermove', e => { if(el.classList.contains('drag')) set(fromX(e.clientX)); });
+  ['pointerup','pointercancel'].forEach(t => el.addEventListener(t, () => el.classList.remove('drag')));
+  el.addEventListener('keydown', e => {
+    const v = +input.value, k = {ArrowRight:step,ArrowUp:step,ArrowLeft:-step,ArrowDown:-step,PageUp:step*5,PageDown:-step*5}[e.key];
+    if(k){ set(v + k); e.preventDefault(); }
+    else if(e.key === 'Home'){ set(min); e.preventDefault(); }
+    else if(e.key === 'End'){ set(max); e.preventDefault(); }
+  });
+  set(input.value);
 }
-const fromX = x => { const r = m3.getBoundingClientRect(); return BMIN + (x - r.left) / r.width * (BMAX - BMIN); };
-m3.addEventListener('pointerdown', e => { m3.setPointerCapture(e.pointerId); m3.classList.add('drag'); setBrush(fromX(e.clientX)); });
-m3.addEventListener('pointermove', e => { if(m3.classList.contains('drag')) setBrush(fromX(e.clientX)); });
-['pointerup','pointercancel'].forEach(t => m3.addEventListener(t, () => m3.classList.remove('drag')));
-m3.addEventListener('keydown', e => {
-  const v = +brush.value, k = {ArrowRight:2,ArrowUp:2,ArrowLeft:-2,ArrowDown:-2,PageUp:10,PageDown:-10}[e.key];
-  if(k){ setBrush(v + k); e.preventDefault(); }
-  else if(e.key === 'Home'){ setBrush(BMIN); e.preventDefault(); }
-  else if(e.key === 'End'){ setBrush(BMAX); e.preventDefault(); }
-});
-setBrush(brush.value);
+m3Slider($('m3'), brush);
 function scale(){ return imgC.width / imgC.getBoundingClientRect().width; }
 function sizeCursor(){ cursor.style.width = cursor.style.height = brush.value + 'px'; }
 sizeCursor();
@@ -313,13 +340,14 @@ function clearMask(){ mctx.clearRect(0,0,maskC.width,maskC.height); setMask(fals
 $('clear').onclick = () => { history.push({mask: mctx.getImageData(0,0,maskC.width,maskC.height)}); clearMask(); $('undo').disabled = false; };
 $('undo').onclick = () => {
   const h = history.pop(); if(!h) return;
-  if(h.image) ictx.putImageData(h.image, 0, 0);
+  if(h.image){ if(h.image.width !== imgC.width || h.image.height !== imgC.height) setSize(h.image.width, h.image.height); ictx.putImageData(h.image, 0, 0); }
   mctx.putImageData(h.mask, 0, 0);
   const d = h.mask.data; let any = false;
   for(let i = 3; i < d.length; i += 4) if(d[i]) { any = true; break; }
   setMask(any);
 };
-$('reset').onclick = () => { if(original){ ictx.putImageData(original,0,0); history = []; clearMask(); $('remove').classList.remove('done'); $('download').disabled = true; } };
+function setSize(w, h){ imgC.width = maskC.width = w; imgC.height = maskC.height = h; fit(); showSize(); }
+$('reset').onclick = () => { if(original){ setSize(original.width, original.height); ictx.putImageData(original,0,0); history = []; clearMask(); $('remove').classList.remove('done'); $('download').disabled = true; } };
 
 /* ---------- inpainting (exemplar / patch-based) ---------- */
 // Fills the hole by copying real pixels from the best-matching nearby patches
@@ -453,6 +481,100 @@ $('remove').onclick = async () => {
   clearMask(); $('remove').classList.add('done'); $('download').disabled = false; $('undo').disabled = false;
   busy.style.display = 'none';
   setTimeout(maybeAskInstall, 600);
+};
+
+/* ---------- enhance: AI upscale + clarity ---------- */
+let upScale = 2;
+document.querySelectorAll('[data-scale]').forEach(b => b.onclick = () => {
+  upScale = +b.dataset.scale;
+  document.querySelectorAll('[data-scale]').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', x === b); });
+  showSize();
+});
+const clarity = $('clarity');
+clarity.oninput = () => $('clarVal').textContent = clarity.value + '%';
+m3Slider($('clarM3'), clarity, 5);
+const MAX_SIDE = 6000;
+function showSize(){
+  if(!imgC.width) return;
+  let k = upScale; const big = Math.max(imgC.width, imgC.height);
+  const note = $('sizeNote');
+  if(big * 2 > MAX_SIDE){ note.textContent = `${imgC.width}×${imgC.height} — already at the maximum size; Enhance will only add clarity.`; return; }
+  while(big * k > MAX_SIDE) k /= 2;
+  note.textContent = `${imgC.width}×${imgC.height} → ${imgC.width*k}×${imgC.height*k}` + (k < upScale ? ' (capped to stay within memory)' : '');
+}
+const loadScript = src => new Promise((ok, fail) => { const t = document.createElement('script'); t.src = src; t.onload = ok; t.onerror = () => fail(new Error('Could not load ' + src)); document.head.appendChild(t); });
+let libs = null; const ups = {};
+function loadLibs(){
+  if(!libs) libs = (async () => {
+    await loadScript('https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js');
+    await loadScript('https://cdn.jsdelivr.net/npm/@upscalerjs/default-model@1.0.0/dist/umd/index.min.js');
+    await loadScript('https://cdn.jsdelivr.net/npm/upscaler@1.0.0/dist/browser/umd/upscaler.min.js');
+    await loadScript('https://cdn.jsdelivr.net/npm/@upscalerjs/esrgan-slim@1.0.0/dist/umd/models/esrgan-slim/src/x2/index.min.js');
+  })().catch(e => { libs = null; throw e; });
+  return libs;
+}
+async function upscale2x(onProgress){
+  if(!ups.x2) ups.x2 = new Upscaler({ model: ESRGANSlim2x });
+  const input = tf.browser.fromPixels(imgC);
+  const out = await ups.x2.upscale(input, { output: 'tensor', patchSize: 64, padding: 4, awaitNextFrame: true,
+    progress: p => onProgress && onProgress(p) });
+  input.dispose();
+  const px = tf.tidy(() => out.clipByValue(0, 255).toInt());
+  out.dispose();
+  const [h, w] = px.shape;
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  await tf.browser.toPixels(px, c); px.dispose();
+  setSize(w, h); ictx.drawImage(c, 0, 0);
+}
+function sharpen(amount){ // unsharp mask: boosts fine detail without halos on flat areas
+  if(amount <= 0) return;
+  const W = imgC.width, H = imgC.height, img = ictx.getImageData(0,0,W,H), d = img.data;
+  const blur = new Float32Array(W*H*3), tmp = new Float32Array(W*H*3);
+  const r = Math.max(1, Math.round(Math.min(W,H) / 900));
+  for(let pass = 0; pass < 2; pass++){
+    const src = pass ? tmp : null;
+    for(let y = 0; y < H; y++) for(let x = 0; x < W; x++){
+      for(let c = 0; c < 3; c++){
+        let s = 0, n = 0;
+        for(let k = -r; k <= r; k++){
+          if(pass === 0){ const xx = x+k; if(xx<0||xx>=W) continue; s += d[(y*W+xx)*4+c]; }
+          else { const yy = y+k; if(yy<0||yy>=H) continue; s += src[(yy*W+x)*3+c]; }
+          n++;
+        }
+        (pass ? blur : tmp)[(y*W+x)*3+c] = s/n;
+      }
+    }
+  }
+  for(let i = 0, j = 0; i < d.length; i += 4, j += 3) for(let c = 0; c < 3; c++){
+    const diff = d[i+c] - blur[j+c];
+    if(Math.abs(diff) > 2) d[i+c] = d[i+c] + diff * amount;
+  }
+  ictx.putImageData(img, 0, 0);
+}
+$('enhance').onclick = async () => {
+  const busy = $('busy'), label = busy.querySelector('span'), btn = $('enhance');
+  btn.disabled = true; busy.style.display = 'flex';
+  history.push({image: ictx.getImageData(0,0,imgC.width,imgC.height), mask: mctx.getImageData(0,0,maskC.width,maskC.height)});
+  try{
+    let k = upScale; const big = Math.max(imgC.width, imgC.height);
+    while(k > 1 && big * k > MAX_SIDE) k /= 2;
+    if(k > 1){
+      label.textContent = 'Loading AI model…';
+      await loadLibs();
+      for(let i = 0, n = Math.log2(k); i < n; i++){
+        await upscale2x(p => label.textContent = `Upscaling${n > 1 ? ` (pass ${i+1}/${n})` : ''}… ${Math.round(p*100)}%`);
+      }
+    }
+    label.textContent = 'Adding clarity…';
+    await new Promise(r => setTimeout(r, 30));
+    sharpen(clarity.value / 100 * 1.2);
+    clearMask(); $('download').disabled = false; $('undo').disabled = false;
+  } catch(err){
+    history.pop();
+    alert('Enhance failed: ' + err.message + (navigator.onLine ? '' : ' — the AI model needs an internet connection the first time.'));
+  } finally {
+    label.textContent = 'Removing…'; busy.style.display = 'none'; btn.disabled = false; showSize();
+  }
 };
 
 /* ---------- download ---------- */
